@@ -76,3 +76,20 @@ Session milestone checkpoint `checkpoint-20261101-020914.json` is resolved.
 Next: scaffold only `085.004-T`.
 Remain on the shipment feature branch. No PR, merge, or closure occurred.
 Destructive cascade closure requires its own explicit operator approval.
+
+## Caller wiring milestone
+
+Task `085.004-T` harness-architect reported compilation PASS, 34 intentional
+red failures, and applied the label with all prior labels preserved.
+The live plan's copilotcli_test.go and adapter_test.go contain the harness.
+Build-feature changed only validate.go and adapter.go, replacing temporary
+stubs with shared resolver delegation and policy-specific error mapping.
+Executor format, vet, full tests, and build passed.
+Three-reviewer inline-diff review returned READY with zero findings:
+adapter.go `be33169 -> 477523c`, adapter_test.go `7821436 -> e0abb63`,
+validate.go `d849267 -> 7b11c00`, copilotcli_test.go `91cf9aa -> 660eb91`,
+base `ffac1708ccf1ccdda5d0472a576523a5d3cc027a`.
+Ship independent gates passed. Implementation `db93101` is associated;
+task `085.004-T` is done.
+Telemetry begin was disabled for all three tasks; no context was carried.
+Next: docs task `085.005-T`.
