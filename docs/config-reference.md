@@ -27,8 +27,34 @@ covering every key in this reference.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `copilot.cli_path` | string | `""` | Empty means resolve the Copilot CLI from `PATH` / `COPILOT_CLI_PATH`. A bare name is resolved once via `PATH` to an absolute regular file (committed to the loaded config); it is allowed with a non-fatal advisory if it is not currently resolvable on `PATH`. An absolute path must exist and be a regular file (a directory is rejected). UNC and Windows device-namespace paths (`\\server\share`, `//server/share`, `\\?\`, `\\.\`, `\??\`) are rejected on every OS. A relative or drive-relative path is rejected. |
+| `copilot.cli_path` | string | `""` | Empty leaves resolution to the SDK. Non-empty values use shared `pathsafe.ResolveCLIPath` to select a canonical local regular executable. A bare name is resolved via `PATH`, with a non-fatal advisory if lookup fails; successful resolution is committed only after all validation rules pass. Absolute paths receive the same hardening checks. UNC/device-namespace, relative, drive-relative, ADS/extra-colon, and batch-script paths are refused. See the details below and [Rule 5](#validation-rules). |
 | `copilot.startup_timeout_seconds` | integer | `30` | Deadline for the agent adapter's `Client.Start` (also covers the version/protocol assertion and session creation). Must be between `1` and `3600`. |
+
+`canonicalizeReparse` resolves symlinks, Windows junctions, and mapped-drive
+targets. Resolved paths must be local absolute paths; canonical UNC and
+device-namespace targets are rejected. NTFS ADS and extra-colon spellings
+are rejected in resolved and canonical paths, except for the Windows
+drive-prefix colon. Original, resolved/lookup, and canonical extensions
+are checked case-insensitively for `.bat` and `.cmd` batch scripts. Files
+must be regular before and after canonicalization; Unix requires at least
+one execute bit (`mode & 0o111 != 0`). These checks do not guarantee path
+provenance or prevent replacement after validation.
+
+Empty `cli_path` bypasses explicit resolution in `pathsafe.ResolveCLIPath`
+via its early return; callers still invoke it. SDK child-process resolution
+uses `COPILOT_CLI_PATH` from the effective environment, otherwise the
+embedded CLI when available, otherwise `copilot` on `PATH`.
+`Adapter.Start` uses `GetStatus` and `assertRuntime` to enforce the version
+floor and protocol pin, not these explicit-path checks. See architecture
+[§6.2](design-docs/intercom-go-backend-architecture.md#62-copilot-cli-resolution-is-a-security-relevant-path)
+and [§7.2](design-docs/intercom-go-backend-architecture.md#72-version-pinning).
+
+Config lookup failure is a warning; the same failure is fatal at adapter
+construction. The adapter wraps underlying lookup, absolute-resolution, and
+stat/canonicalization causes with `%w` for `errors.Is`; config retains fixed
+message text without causes. `pathsafe.SanitizeCLIPathForMessage` escapes
+controls, invalid UTF-8, non-printing/format runes, and single quotes for
+control-safe quoted diagnostics, leaving ordinary printable paths unchanged.
 
 ## `[commands]`
 
@@ -184,22 +210,54 @@ Rule 5 has one additional non-fatal advisory: a bare name that is not
 currently resolvable on `PATH` produces `copilot.cli_path '{name}' was not
 resolvable via PATH` in `Report.Warnings`, but loading still succeeds.
 
-The rule-5 classifier is:
+Rule 5 uses shared `pathsafe.ResolveCLIPath`. Its classification and resolution
+contract is:
 
 ```text
 cli_path == ""                              -> valid, return early with no warning
 starts with \\, //, \/, /\ or \??\          -> error (UNC or device-namespace path)
-filepath.IsAbs(cli_path)                    -> valid iff the file exists and is a regular file
+filepath.IsAbs(cli_path)                    -> candidate for canonical local executable validation
 matches ^[A-Za-z]: and not absolute         -> error (Windows drive-relative)
 contains '/' or '\' and not absolute       -> error (relative path)
 otherwise                                   -> bare name, resolved once via LookPath to an
-                                               absolute regular file; PATH advisory only if
+                                               canonical local executable; PATH advisory only if
                                                unresolvable
 ```
 
-The classifier is the shared `pathsafe.ClassifyCLIPath`. A resolved bare name
-replaces `copilot.cli_path` only after every rule has passed, so a failing
-later rule leaves the value unmodified.
+The resolver uses `pathsafe.ClassifyCLIPath`, then `canonicalizeReparse`
+for symlinks, Windows junctions, and mapped-drive targets. Lookup/resolved
+paths must be local absolute paths; canonical UNC and device-namespace
+targets are rejected. NTFS ADS and extra-colon spellings are refused in
+resolved and canonical paths (only a Windows drive-prefix colon is allowed).
+Original, resolved/lookup, and canonical extensions are checked for `.bat`
+and `.cmd` batch scripts, case-insensitively. Regular-file checks apply
+before and after canonicalization; Unix requires an execute bit (`0o111`).
+A resolved bare name replaces `copilot.cli_path` only after every rule has
+passed, so a failing later rule leaves the value unmodified.
+
+Empty `cli_path` bypasses explicit resolution in `pathsafe.ResolveCLIPath`
+with an early return, not a filesystem lookup. The SDK then selects
+`COPILOT_CLI_PATH`, otherwise the embedded CLI when available, otherwise
+`copilot` on `PATH`. `Adapter.Start` checks `GetStatus` with `assertRuntime`
+for version/protocol compatibility, not explicit-path provenance; see
+[architecture §7.2](design-docs/intercom-go-backend-architecture.md#72-version-pinning).
+Unresolved bare names remain config warnings but are fatal adapter errors.
+Underlying lookup, absolute-resolution, and stat/canonicalization causes
+are wrapped by the adapter for `errors.Is`; config messages omit causes.
+
+`pathsafe.SanitizeCLIPathForMessage` makes single-quoted path diagnostics
+control-safe, escaping invalid UTF-8, non-printing/format runes, and quotes.
+In addition to the Rule 5 messages in the table, hardening can report:
+
+* `copilot.cli_path '{path}' must be executable`
+* `copilot.cli_path '{path}' must not be a .bat or .cmd batch script`
+* `copilot.cli_path '{path}' could not be resolved to an absolute path`
+* `copilot.cli_path '{path}' must not resolve to a UNC or device-namespace path`
+
+ADS/extra-colon refusal uses the existing `must be a regular file` diagnostic.
+See [the field contract](#copilot) and
+[architecture §6.2](design-docs/intercom-go-backend-architecture.md#62-copilot-cli-resolution-is-a-security-relevant-path)
+for the shared boundary and its limits.
 
 **Order-of-checks caveat.** The table above describes `Validate()`'s own
 internal order, which is fixed whenever `Validate()` is called directly.
@@ -246,7 +304,7 @@ exception is listed below.
 
 | Previously written | What to write instead |
 |---|---|
-| `host_cli` | Write `[copilot]` with `cli_path = ""`, a bare executable name, or an absolute path to the CLI binary. Empty means SDK default resolution from `PATH` / `COPILOT_CLI_PATH`. Bare names are allowed with a warning if unresolved. Absolute paths must exist. Relative paths and Windows drive-relative paths are rejected. |
+| `host_cli` | Write `[copilot]` with `cli_path = ""`, a bare executable name, or an absolute path to the CLI binary. Empty leaves resolution to the SDK (`COPILOT_CLI_PATH`, embedded CLI when available, then `PATH`). Non-empty values receive the [Rule 5](#validation-rules) hardening checks; unresolved bare names are allowed with a config warning. |
 
 ### Validation behavior changes
 

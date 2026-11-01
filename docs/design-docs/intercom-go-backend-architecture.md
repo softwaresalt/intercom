@@ -536,11 +536,28 @@ below).
   commas, control, format, and line/paragraph-separator runes replaced with
   `U+FFFD`, and any command line whose trimmed text starts with `urls:`
   (case-insensitive) is indented two spaces. The same indent applies to lines
-  that start with a fullwidth, homoglyph, or combining-mark lookalike of
-  `urls:` (after any leading blank filler). Summary sanitization also replaces
+  that start with a lookalike of `urls:` (after leading whitespace or blank
+  filler). `indentURLsFraming` uses `hasURLsLookalikePrefix` with bounded,
+  single-codepoint NFKC-compatible conservative folding in
+  `nfkcFoldURLsRune`: fullwidth ASCII, mathematical Latin letters/digits,
+  enclosed Latin, selected modifier/subscript letters, single-letter Roman
+  numerals, and colon lookalikes. Fixed UTS #39-style confusable-skeleton
+  tables then fold selected lookalikes of `u`, `r`, `l`, `s`, and `:`.
+  This is neither a full Unicode NFKC normalizer nor a complete UTS #39
+  engine; unrelated runes and multi-letter Roman numerals remain unchanged.
+  Interior invisible, blank filler, format, replacement, and combining
+  (`Mn`/`Me`) runes are skipped when matching. Interior ASCII spaces are
+  not skipped: they break the prefix match. Summary sanitization also replaces
   visually blank non-space filler runes (`U+2800`, `U+3164`, `U+115F`,
   `U+1160`, `U+FFA0`, `U+034F`, `U+17B4`, `U+17B5`, private-use, and variation
-  selectors) with `U+FFFD`. A write request with `preview_clipped: true` is
+  selectors) with `U+FFFD`. The fail-closed summary policy intentionally
+  replaces variation selectors, including emoji selectors `U+FE0E`/`U+FE0F`
+  and supplementary selectors `U+E0100..U+E01EF`; format (`Cf`) runes
+  including ZWJ (`U+200D`) and ZWNJ (`U+200C`); and `Co` private-use (PUA)
+  glyphs. The Copilot agent emits `U+FFFD`; the TUI renders escaped
+  `<U+XXXX>` codepoint markers (with more digits for supplementary runes),
+  rather than preserving emoji joining or private-use rendering.
+  A write request with `preview_clipped: true` is
   local-TUI-only for approval: a remote approver is refused with
   `destructive_remote_refused` even when `remote_approve_destructive` is true.
 * `permission.resolved`: `request_id`, `decision` (`allow_once` | `deny` |
@@ -782,7 +799,18 @@ surface approve an agent shell command**. The decided controls are:
   summary of such a request carries only its raw kind. Remote denial is always
   allowed (074-S amendment). A write whose preview was clipped
   (`preview_clipped`) is likewise local-TUI-only for approval, and operator
-  denial feedback is bounded to 1024 bytes (076-S amendment).
+  denial feedback is bounded to 1024 bytes (076-S amendment). The hub
+  sanitizes deny feedback (`Decision.Feedback`) in `resolvePermission`
+  through `sanitizeFeedback`: control runes (including newline, carriage
+  return, tab, C0, DEL, C1), line/paragraph separators (`U+2028`/`U+2029`),
+  format/bidi runes (`Cf`), invisible filler, and invalid UTF-8 bytes become
+  `?`. Variation selectors and `Co` private-use runes are also replaced.
+  Output is valid single-line UTF-8, bounded to
+  `MaxDecisionFeedbackBytes = 1024` bytes without splitting a rune.
+  The Copilot adapter's `rejection(feedback)` sanitizes again as defense
+  in depth, using `U+FFFD` replacements and the same rune-safe 1024-byte
+  bound before returning SDK feedback. Summary display policy is in
+  [§5.2](#52-event-envelope).
 * **Per-message authorization, not connection-time only.** A long-lived socket
   authorized once at upgrade grants approval rights for the socket's whole
   lifetime. Re-validate on privileged actions. *Decided (ADR MVP-3):* each
@@ -797,35 +825,59 @@ surface approve an agent shell command**. The decided controls are:
 ### 6.2 Copilot CLI resolution is a security-relevant path
 
 `[copilot].cli_path` selects a binary that is **spawned as a child process and
-given agent capabilities**. Empty means "resolve from `PATH` /
-`COPILOT_CLI_PATH`", which is the SDK's own documented behaviour — but that
-makes CLI resolution a search-order-dependent trust decision.
+given agent capabilities**. Empty `cli_path` bypasses explicit resolution
+in `pathsafe.ResolveCLIPath` via its early return (the callers still invoke
+the helper). No explicit SDK connection path is supplied. At the pinned
+SDK version, child-process resolution uses `COPILOT_CLI_PATH` from the
+effective environment, otherwise the embedded CLI when available, otherwise
+`copilot` on `PATH`. These SDK-owned paths do not receive intercom's explicit
+path validation. `Adapter.Start` calls `GetStatus` and `assertRuntime` to
+check the version floor and protocol pin, not path provenance; see
+[§7.2](#72-version-pinning). Resolution remains a trust decision.
 
 **Classification predicate (normative).** "Bare name" and "relative path" are
 otherwise indistinguishable, and `filepath.IsAbs` alone cannot separate them,
 so the discriminator is stated explicitly:
 
 ```text
-cli_path == ""                              -> valid  (SDK resolves via PATH / COPILOT_CLI_PATH)
+cli_path == ""                              -> valid  (SDK-owned resolution; no explicit path checks)
 starts with \\, //, \/, /\ or \??\          -> ERROR  (UNC or Windows device-namespace path, rejected on every GOOS)
-filepath.IsAbs(cli_path)                    -> valid iff the path exists and is a regular file, else ERROR
+filepath.IsAbs(cli_path)                    -> candidate for canonical local executable validation
 matches ^[A-Za-z]: and not absolute         -> ERROR  (Windows drive-relative, e.g. "C:copilot")
 contains '/' or '\' (and not absolute)      -> ERROR  (relative path; "." and ".." are relative too)
 otherwise (no separator, no drive prefix)   -> bare name: resolved once via exec.LookPath to an
-                                               absolute regular file; unresolvable at config time is a
+                                               canonical local executable; unresolvable at config time is a
                                                non-fatal advisory, unresolvable at adapter construction
                                                is a fail-closed error
 ```
 
-The predicate is the single shared `pathsafe.ClassifyCLIPath` in
-`internal/pathsafe`, used by both `internal/config` (`validateCLIPath`) and
-`internal/agent/copilot` (`resolveCLIPath`), so the two gates cannot drift.
+The shared `pathsafe.ResolveCLIPath` in `internal/pathsafe` owns classification
+(`ClassifyCLIPath`) and filesystem checks for both `internal/config`
+(`validateCLIPath`) and `internal/agent/copilot` (`resolveCLIPath`).
+`canonicalizeReparse` resolves symlinks, Windows junctions, and mapped-drive
+targets. Lookup/resolved and canonical paths must be local absolute paths;
+canonical UNC or device-namespace targets are rejected. NTFS ADS and
+extra-colon spellings are rejected in the resolved and canonical paths
+(only a Windows drive-prefix colon is allowed). Case-insensitive extension
+checks cover original, resolved/lookup, and canonical paths: `.bat` and
+`.cmd` batch scripts are refused even through aliases. Files must be regular
+before and after canonicalization; Unix requires at least one execute bit
+(`mode & 0o111 != 0`). These checks are not workspace containment or a
+guarantee against replacement between validation and spawn.
+
+Caller policy differs: an unresolved bare name is a config warning but a
+fatal adapter error. Config preserves its fixed diagnostic text; the adapter
+wraps lookup, absolute-resolution, and stat/canonicalization causes with `%w`
+so `errors.Is` can inspect them. Both use
+`pathsafe.SanitizeCLIPathForMessage` for control-safe single-quoted path
+diagnostics. See [configuration Rule 5](../config-reference.md#validation-rules).
 UNC and device prefixes are matched lexically ahead of `filepath.IsAbs` so the
-result does not depend on `GOOS`, and no filesystem or network access (which a
-UNC `os.Stat` would trigger) happens for a rejected path. A bare name that
+result does not depend on `GOOS`. Lexically rejected inputs incur no filesystem
+or network access; a local-looking alias needs filesystem access to discover
+and reject a non-local canonical target. A bare name that
 resolves is committed to `Copilot.CLIPath` as an absolute path only after every
 validation rule passes, so `copilot.New` sees an absolute path and does not
-search `PATH` a second time.
+search `PATH` a second time (it still revalidates the explicit path).
 
 Both separators are tested regardless of `GOOS`, following the existing
 `containsDotDotSegment` precedent in `internal/config`, because `config.toml`
@@ -844,16 +896,18 @@ of the `IsAbs` branch.
 
 Rationale per branch:
 
-* **Absolute** — validated for existence, so it fails closed.
+* **Absolute** — validated as a canonical local regular executable, not a
+  batch script or ADS path.
 * **Relative** (`./bin/copilot`, `..\x\copilot`) — **rejected**. It is neither
   existence-checked nor containment-checked and resolves against the process
   working directory, which is attacker-influenceable in a way an operator is
   unlikely to reason about.
-* **Bare name** — resolves through ambient `PATH`. This is the SDK's default
-  behaviour and is **not made worse** by intercom-go, but it is a real
-  PATH-hijacking surface on both Windows and POSIX. It is recorded as an
-  **accepted residual risk**, surfaced as a non-fatal advisory, not treated as
-  validated.
+* **Bare name** — resolves through ambient `PATH`, so search-order hijacking
+  remains an **accepted residual risk** on Windows and POSIX. A successful
+  lookup receives the local executable checks, not a provenance check.
+  Failed lookup produces a config advisory and a fatal adapter error.
+  Empty configuration instead leaves the SDK's environment/embedded/PATH
+  selection intact as described in [§7.2](#72-version-pinning).
 
 This whole contract occupies **one** validation rule slot (rule 5), so the
 compensating control does not become an unenumerated eighth check.
@@ -1020,11 +1074,23 @@ the governing decision's *Shipped P2 Audit*. Summary:
     > Rationale) and
     > `docs/decisions/2026-09-04-intercom-go-implementation-design-reconciliation-deliberation.md`.
 * **Renamed:** `slack_detail_level` → `operator_detail_level`.
-* **Migrated:** `host_cli` → `[copilot].cli_path`. Empty means resolve from
-  `PATH`; a bare name is resolved once via `exec.LookPath` (a non-fatal
-  advisory if unresolvable at config time); an absolute path must exist and be
-  a regular file; UNC/device-namespace and **relative paths are rejected**
-  (§6.2).
+* **Migrated:** `host_cli` → `[copilot].cli_path`. Empty bypasses explicit
+  resolution in `pathsafe.ResolveCLIPath` through an early return, leaving
+  SDK child-process selection to `COPILOT_CLI_PATH`, then the embedded CLI
+  when available, then `copilot` on `PATH`. `Adapter.Start` uses `GetStatus`
+  and `assertRuntime` for the version/protocol gates, not path validation;
+  see [§7.2](#72-version-pinning).
+  Non-empty values use shared `pathsafe.ResolveCLIPath`:
+  `canonicalizeReparse` resolves symlinks, Windows junctions, and mapped-drive
+  targets. Resolved paths must be local absolute paths; canonical UNC and
+  device targets are rejected. NTFS ADS and extra-colon spellings are refused
+  in resolved and canonical paths. Original, resolved/lookup, and canonical
+  extensions are checked for `.bat` and `.cmd`; Unix requires an execute bit
+  (`0o111`) on a regular file. An unresolved bare name is a config advisory
+  but a fatal adapter error. The adapter preserves underlying I/O causes for
+  `errors.Is`; both callers sanitize quoted diagnostics. See
+  [§6.2](#62-copilot-cli-resolution-is-a-security-relevant-path) and
+  [configuration Rule 5](../config-reference.md#validation-rules).
 * **Retained:** workspace root, workspace mappings (minus `channel_id`),
   timeouts, stall, commands, `http_port`, tolerant-decode reporting.
 * **Deferred:** `database`, `retention_days` — pending the persistence
@@ -1034,8 +1100,9 @@ the governing decision's *Shipped P2 Audit*. Summary:
 **Post-change validation contract: exactly 7 rules** — (1)
 `max_concurrent_sessions` non-zero; (2) `default_workspace_root` set and
 canonicalizes; (3) `workspace_id` non-empty; (4) `workspace_id` unique; (5)
-**`cli_path` well-formed** (empty | bare name | existing regular-file absolute;
-UNC/device-namespace and relative rejected — one rule, classified per §6.2); (6) `[[workspace]].path`
+**`cli_path` well-formed** (empty | resolvable bare name or advisory |
+canonical local regular executable; UNC/device-namespace, relative,
+ADS/extra-colon, and batch paths rejected — one rule, resolved per §6.2); (6) `[[workspace]].path`
 canonicalizes; (7) `database.path` has no `..` segment. Rules 4 and 8 are
 removed and rule 6's presence check is **eliminated** (not relaxed), so it
 drops out of the enumeration entirely: 10 − 2 − 1 = 7.
@@ -1126,4 +1193,3 @@ appear as a Go identifier, a TOML key, or any other code/config surface in a
 governing artifact. The retired term survives only inside the preserved,
 non-governing IMPL-DESIGN candidate document (its title and body predate this
 decision and are left unmodified per D11).
-
