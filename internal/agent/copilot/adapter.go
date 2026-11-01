@@ -20,9 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -243,50 +240,39 @@ func validateConfig(cfg *Config) error {
 	return nil
 }
 
-// resolveCLIPath re-applies the §6.2 classification at the point of spawn
+// resolveCLIPath re-applies the shared §6.2 resolution at the point of spawn
 // (defence in depth; config.Validate is the primary gate) and returns the
 // path to hand to the SDK. UNC, device-namespace, drive-relative and relative
-// paths are rejected; an absolute path must be an existing regular file; a
-// bare name is resolved once via exec.LookPath to an absolute regular file.
+// paths are rejected. Non-empty paths must resolve to canonical local regular
+// executables, not batch scripts or ADS paths. PATH lookup failures are fatal.
 func resolveCLIPath(p string) (string, error) {
-	switch pathsafe.ClassifyCLIPath(p) {
-	case pathsafe.CLIPathEmpty:
-		return "", nil
-	case pathsafe.CLIPathUNCOrDevice:
-		return "", fmt.Errorf("agent: cli_path %q must not be a UNC or device-namespace path", p)
-	case pathsafe.CLIPathDriveRelative:
-		return "", fmt.Errorf("agent: cli_path %q must not be drive-relative", p)
-	case pathsafe.CLIPathRelative:
-		return "", fmt.Errorf("agent: cli_path %q must not be relative", p)
-	case pathsafe.CLIPathAbs:
-		info, err := os.Stat(p)
-		if err != nil {
-			return "", fmt.Errorf("agent: cli_path %q does not exist: %w", p, err)
-		}
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("agent: cli_path %q must be a regular file", p)
-		}
-		return p, nil
-	default: // pathsafe.CLIPathBare
-		resolved, err := exec.LookPath(p)
-		if err != nil {
-			return "", fmt.Errorf("agent: cli_path %q not found in PATH: %w", p, err)
-		}
-		abs, err := filepath.Abs(resolved)
-		if err != nil {
-			return "", fmt.Errorf("agent: resolve cli_path %q: %w", p, err)
-		}
-		if pathsafe.ClassifyCLIPath(abs) != pathsafe.CLIPathAbs {
-			return "", fmt.Errorf("agent: cli_path %q must not resolve to a UNC or device-namespace path", p)
-		}
-		info, err := os.Stat(abs)
-		if err != nil {
-			return "", fmt.Errorf("agent: stat resolved cli_path %q: %w", p, err)
-		}
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("agent: cli_path %q must resolve to a regular file", p)
-		}
-		return abs, nil
+	resolved, errKind, cause := pathsafe.ResolveCLIPath(p)
+	safe := pathsafe.SanitizeCLIPathForMessage(p)
+	switch errKind {
+	case pathsafe.CLIPathErrNone:
+		return resolved, nil
+	case pathsafe.CLIPathErrUNCOrDevice:
+		return "", fmt.Errorf("agent: cli_path '%s' must not be a UNC or device-namespace path", safe)
+	case pathsafe.CLIPathErrDriveRelative:
+		return "", fmt.Errorf("agent: cli_path '%s' must not be drive-relative", safe)
+	case pathsafe.CLIPathErrRelative:
+		return "", fmt.Errorf("agent: cli_path '%s' must not be relative", safe)
+	case pathsafe.CLIPathErrNotFound:
+		return "", fmt.Errorf("agent: cli_path '%s' does not exist: %w", safe, cause)
+	case pathsafe.CLIPathErrNotRegular:
+		return "", fmt.Errorf("agent: cli_path '%s' must be a regular file", safe)
+	case pathsafe.CLIPathErrNotExecutable:
+		return "", fmt.Errorf("agent: cli_path '%s' must be executable", safe)
+	case pathsafe.CLIPathErrBatchScript:
+		return "", fmt.Errorf("agent: cli_path '%s' must not be a .bat or .cmd batch script", safe)
+	case pathsafe.CLIPathErrLookPath:
+		return "", fmt.Errorf("agent: cli_path '%s' not found in PATH: %w", safe, cause)
+	case pathsafe.CLIPathErrAbsResolve:
+		return "", fmt.Errorf("agent: cli_path '%s' could not be resolved to an absolute path: %w", safe, cause)
+	case pathsafe.CLIPathErrResolvesToUNCOrDevice:
+		return "", fmt.Errorf("agent: cli_path '%s' must not resolve to a UNC or device-namespace path", safe)
+	default:
+		return "", fmt.Errorf("agent: cli_path '%s' resolution failed with unknown error kind %d", safe, errKind)
 	}
 }
 

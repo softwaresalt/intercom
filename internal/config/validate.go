@@ -3,9 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 
 	"github.com/softwaresalt/intercom-go/internal/apperr"
 	"github.com/softwaresalt/intercom-go/internal/pathsafe"
@@ -168,50 +165,44 @@ func pathErrorMessage(err error) string {
 }
 
 // validateCLIPath implements validation rule 5 using the shared
-// pathsafe.ClassifyCLIPath classifier and returns the value to commit to
+// pathsafe.ResolveCLIPath resolver and returns the value to commit to
 // Copilot.CLIPath once every rule has passed. Empty is valid. UNC and
 // device-namespace, drive-relative, and other relative paths are rejected.
-// An absolute path must exist and be a regular file. A bare name is resolved
-// once via exec.LookPath to an absolute regular file; if it cannot be
+// Non-empty paths must resolve to canonical local regular executables, not
+// batch scripts or ADS paths. A bare name is resolved via PATH; if it cannot be
 // resolved a single non-fatal advisory is appended to report.Warnings and
 // the name is returned unchanged.
 func validateCLIPath(cliPath string, report *Report) (string, error) {
-	switch pathsafe.ClassifyCLIPath(cliPath) {
-	case pathsafe.CLIPathEmpty:
-		return "", nil
-	case pathsafe.CLIPathUNCOrDevice:
-		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be a UNC or device-namespace path; use an absolute path, a bare name, or empty", cliPath)
-	case pathsafe.CLIPathDriveRelative:
-		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be drive-relative; use an absolute path, a bare name, or empty", cliPath)
-	case pathsafe.CLIPathRelative:
-		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be relative; use an absolute path, a bare name, or empty", cliPath)
-	case pathsafe.CLIPathAbs:
-		info, err := os.Stat(cliPath)
-		if err != nil {
-			return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' does not exist", cliPath)
-		}
-		if !info.Mode().IsRegular() {
-			return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must be a regular file", cliPath)
-		}
+	// Config diagnostics intentionally omit the cause to preserve their
+	// message contract; the adapter retains it at the spawn-time gate.
+	resolved, errKind, _ := pathsafe.ResolveCLIPath(cliPath)
+	safe := pathsafe.SanitizeCLIPathForMessage(cliPath)
+	switch errKind {
+	case pathsafe.CLIPathErrNone:
+		return resolved, nil
+	case pathsafe.CLIPathErrLookPath:
+		report.Warnings = append(report.Warnings, fmt.Sprintf("copilot.cli_path '%s' was not resolvable via PATH", safe))
 		return cliPath, nil
-	default: // pathsafe.CLIPathBare
-		resolved, err := exec.LookPath(cliPath)
-		if err != nil {
-			report.Warnings = append(report.Warnings, fmt.Sprintf("copilot.cli_path '%s' was not resolvable via PATH", cliPath))
-			return cliPath, nil
-		}
-		abs, err := filepath.Abs(resolved)
-		if err != nil {
-			return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' could not be resolved to an absolute path", cliPath)
-		}
-		if pathsafe.ClassifyCLIPath(abs) != pathsafe.CLIPathAbs {
-			return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not resolve to a UNC or device-namespace path", cliPath)
-		}
-		info, err := os.Stat(abs)
-		if err != nil || !info.Mode().IsRegular() {
-			return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must be a regular file", cliPath)
-		}
-		return abs, nil
+	case pathsafe.CLIPathErrUNCOrDevice:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be a UNC or device-namespace path; use an absolute path, a bare name, or empty", safe)
+	case pathsafe.CLIPathErrDriveRelative:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be drive-relative; use an absolute path, a bare name, or empty", safe)
+	case pathsafe.CLIPathErrRelative:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be relative; use an absolute path, a bare name, or empty", safe)
+	case pathsafe.CLIPathErrNotFound:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' does not exist", safe)
+	case pathsafe.CLIPathErrNotRegular:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must be a regular file", safe)
+	case pathsafe.CLIPathErrNotExecutable:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must be executable", safe)
+	case pathsafe.CLIPathErrBatchScript:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not be a .bat or .cmd batch script", safe)
+	case pathsafe.CLIPathErrAbsResolve:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' could not be resolved to an absolute path", safe)
+	case pathsafe.CLIPathErrResolvesToUNCOrDevice:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' must not resolve to a UNC or device-namespace path", safe)
+	default:
+		return "", apperr.Newf(apperr.KindConfig, "copilot.cli_path '%s' resolution failed with unknown error kind %d", safe, errKind)
 	}
 }
 
