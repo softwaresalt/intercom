@@ -4,7 +4,7 @@ date: 2026-10-31
 agent: ship
 shipment: 078-S
 feature: 085-F
-status: in-progress
+status: blocked
 ---
 
 ## Recovery
@@ -58,3 +58,27 @@ authorized a merge commit under dark mode after all gates pass.
 Verify merge independently, then use the dedicated post-merge branch.
 Evaluate all covering-feature completion conditions before any transition.
 Stop before destructive cascade closure for separate per-closure approval.
+
+## Final gates and halt
+
+Task-completion and recovery commit:
+`402ceeecf76c24855fd2320ad29414d000adf81e`.
+All final format, vet, full tests, targeted race tests, and build checks passed.
+CLI help printed usage without panic and exited 0.
+The final report-only adversarial review created no files and returned
+INCOMPLETE: two reviewers did not verify the complete immutable committed
+diff. No demonstrated blocking code finding was established; this is not
+a readiness certification. Unverified long-path and optional harness-wording
+observations were not accepted as defects or permission to expand scope.
+
+The installed runtime profile separately requires authenticated WebSocket
+upgrade evidence and manual TUI render/input, Dev Tunnel connect, and
+local/remote tool-approval routing confirmations. None was observed in this
+session. Runtime-verification and pre-merge operational-closure are BLOCKED,
+recorded in `docs/closure/2026-10-31-078-s-runtime-verification.md` and
+`docs/closure/2026-10-31-078-s-closure.md`.
+
+No PR was created, no branch was pushed, no merge was attempted, and no
+post-merge or cascade-close mutation occurred. Remain on the feature branch.
+Resume only after explicit checkpoint selection/confirmation; complete
+current-HEAD review and missing runtime evidence before PR readiness.
