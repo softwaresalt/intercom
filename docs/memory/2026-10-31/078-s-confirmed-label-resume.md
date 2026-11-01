@@ -4,7 +4,8 @@ date: 2026-10-31
 agent: ship
 shipment: 078-S
 feature: 085-F
-status: blocked
+status: ready-for-pr
+updated_at: 2026-11-01T03:51:07Z
 ---
 
 ## Recovery
@@ -19,6 +20,11 @@ No indexed storage or other role's checkpoint was pruned.
 Lifecycle topology passed with one worktree and sole active shipment `078-S`.
 Execution resumed at task `085.005-T` Step 4.5; the checkpoint was resolved
 after successful resume at `2026-11-01T03:34:33.4501275Z`.
+
+The operator subsequently confirmed recovery of
+`checkpoint-20261101-034622.json`; it was resolved after successful resume at
+`2026-11-01T03:50:22.9282195Z`. This is continuation of the same active shipment,
+not a reclaim. All five manifest tasks remain done.
 
 ## Preserved gates and completed work
 
@@ -52,14 +58,15 @@ No planning artifacts or other role's memory were changed.
 
 ## Next steps
 
-Remain on the shipment feature branch through PR merge. Run final quality,
-race, runtime, current-HEAD local review, CI, and Copilot gates. The operator
+Remain on the shipment feature branch through PR merge. Quality and race
+checks already passed; runtime is now `PASS_WITH_FOLLOW_UP`. Complete exact-HEAD
+local review, CI, and applicable Copilot gates. The operator
 authorized a merge commit under dark mode after all gates pass.
 Verify merge independently, then use the dedicated post-merge branch.
 Evaluate all covering-feature completion conditions before any transition.
 Stop before destructive cascade closure for separate per-closure approval.
 
-## Final gates and halt
+## Historical final gates and halt
 
 Task-completion and recovery commit:
 `402ceeecf76c24855fd2320ad29414d000adf81e`.
@@ -74,11 +81,40 @@ observations were not accepted as defects or permission to expand scope.
 The installed runtime profile separately requires authenticated WebSocket
 upgrade evidence and manual TUI render/input, Dev Tunnel connect, and
 local/remote tool-approval routing confirmations. None was observed in this
-session. Runtime-verification and pre-merge operational-closure are BLOCKED,
-recorded in `docs/closure/2026-10-31-078-s-runtime-verification.md` and
-`docs/closure/2026-10-31-078-s-closure.md`.
+session at the historical halt. Runtime-verification and pre-merge
+operational-closure were then BLOCKED. The subsequent E2E evidence and explicit
+operator adjudication below supersede that runtime/closure verdict, not the
+incomplete review.
 
 No PR was created, no branch was pushed, no merge was attempted, and no
 post-merge or cascade-close mutation occurred. Remain on the feature branch.
-Resume only after explicit checkpoint selection/confirmation; complete
-current-HEAD review and missing runtime evidence before PR readiness.
+The subsequent checkpoint confirmation above authorizes this bounded recovery;
+no additional reclaim or checkpoint mutation was performed here.
+
+## Confirmed runtime and closure handoff
+
+The parent ran `go test ./internal/app -run TestE2E -v -count=1`, exit 0,
+with all `TestE2E*` cases PASS. Real loopback WebSocket hydration/reconnect,
+TUI stream/permissions, both first responders, destructive arbitration,
+authentication rejection and shutdown were covered. Prior CLI help remains
+PASS. No interactive TUI or external Dev Tunnel observation is claimed.
+
+The operator explicitly adjudicated the headless runtime to
+`PASS_WITH_FOLLOW_UP`, pre-merge closure to `READY_WITH_CONDITIONS`, and
+releasability to `READY`. Interactive TUI rendering/input, authenticated Dev
+Tunnel connect and local/remote approval observation remain explicit conditions
+for the operator's first 30-minute controlled post-merge runtime session.
+No Dev Tunnel or wire changes were made.
+
+Only these requested artifacts were updated in this bounded skill execution:
+
+* `docs/closure/2026-10-31-078-s-runtime-verification.md`
+* `docs/closure/2026-10-31-078-s-closure.md`
+* `docs/memory/2026-10-31/078-s-confirmed-label-resume.md`
+
+Status is `ready-for-pr`, not merge-ready or post-merge complete. The prior
+INCOMPLETE review is historical; exact-HEAD review is still required before
+readiness certification. Residuals `7BA158CD` and `43ED217D` are preserved,
+and `.autoharness/config.yaml` remains unstaged. No commit, source edit, planning
+or review artifact write, config staging, push, merge, or close mutation was
+performed. Next: exact-HEAD review and PR preparation on the same branch.
