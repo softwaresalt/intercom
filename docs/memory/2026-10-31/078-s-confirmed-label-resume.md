@@ -57,6 +57,22 @@ No code changed during adjudication. Current diff identities: permission.go
 sanitize_test.go `a9a0151 -> 7ffcc3e`, based on `c537305`.
 
 Task `085.002-T` is committed as `c2d9a34`, associated, and done.
-Next: scaffold only `085.003-T`.
+Task `085.003-T` harness-architect confirmed compilation and 35 intended
+red stub failures, then applied its label and command note.
+Build-feature implemented only lexical.go. Review identified original
+batch suffix loss during Windows PATH probing as a same-contract P2.
+Harness-architect reproduced both `.cmd.exe` and `.bat.exe` cases red;
+build-feature preserved the original suffix and made the regression green.
+The complete fixed inline diff was re-reviewed by three reviewers: READY,
+no accepted P0-P3 defects, blobs lexical.go `35a62c8 -> cc450ce` and
+lexical_test.go `ce6742c -> 6bdd48f`, base `c4e050b`.
+Unique observations about Unix colons, non-injective backslash rendering,
+non-ASCII spaces, and retained test panic helpers were not established
+contract defects; no code expansion or new stash capture was warranted.
+Executor and Ship independent quality gates passed.
+Implementation `49b1464` is associated and task `085.003-T` is done.
+Session milestone checkpoint `checkpoint-20261101-020914.json` is resolved.
+
+Next: scaffold only `085.004-T`.
 Remain on the shipment feature branch. No PR, merge, or closure occurred.
 Destructive cascade closure requires its own explicit operator approval.
