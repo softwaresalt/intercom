@@ -545,7 +545,7 @@ func (h *Hub) resolvePermission(r *actionReq) ActionResult {
 	if dec.Kind != agent.DecisionDeny {
 		dec.Feedback = ""
 	} else {
-		dec.Feedback = truncUTF8(dec.Feedback, MaxDecisionFeedbackBytes)
+		dec.Feedback = sanitizeFeedback(dec.Feedback, MaxDecisionFeedbackBytes)
 	}
 	switch out, e := h.perm.cas(r.act.RequestID, r.from.label(), dec, ""); out {
 	case casWon:

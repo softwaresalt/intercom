@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,69 @@ func approverP() principal { return principal{surface: surfaceRemote, role: Role
 
 var allowOnce = agent.PermissionDecision{Kind: agent.DecisionAllowOnce}
 var denyDecision = agent.PermissionDecision{Kind: agent.DecisionDeny}
+
+func TestTruncUTF8HandlesNonPositiveBounds(t *testing.T) {
+	for _, n := range []int{0, -5} {
+		t.Run(fmt.Sprintf("bound_%d", n), func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("truncUTF8 panicked for bound %d: %v", n, r)
+				}
+			}()
+			if got := truncUTF8("hello", n); got != "" {
+				t.Errorf("truncUTF8 with bound %d = %q, want empty", n, got)
+			}
+		})
+	}
+}
+
+func TestDenyFeedbackIsSanitizedBeforeDeliveryToAgent(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unsafe runes and invalid bytes",
+			in:   "a\x00\x1b\x7f\u009b\n\r\t\u2028\u2029\u202e\u2066\ue000\U000f0000\ufe0e\ufe0f\U000e0100\u2800\u3164\u115f\u1160\uffa0\u034f\u17b4\u17b5\xff\xfe" + "b",
+			want: "a" + strings.Repeat("?", 26) + "b",
+		},
+		{
+			name: "valid unicode and replacement rune preserved",
+			in:   "Denied: café �",
+			want: "Denied: café �",
+		},
+		{
+			name: "multibyte rune does not cross limit",
+			in:   strings.Repeat("a", MaxDecisionFeedbackBytes-1) + "é",
+			want: strings.Repeat("a", MaxDecisionFeedbackBytes-1),
+		},
+		{
+			name: "sanitized output bounded",
+			in:   strings.Repeat("\u202e", MaxDecisionFeedbackBytes+1),
+			want: strings.Repeat("?", MaxDecisionFeedbackBytes),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startHub(t, Config{})
+			tui := connectRole(t, h, ClientTUI, 0)
+			id, ask := pendingOf(t, h, tui, agent.PermissionKindRead)
+			decision := agent.PermissionDecision{Kind: agent.DecisionDeny, Feedback: tc.in}
+			if res := do(t, tui, answer(id, decision)); !res.Accepted {
+				t.Fatalf("decision rejected: %+v", res)
+			}
+			got := ask.takeReply(t).Feedback
+			if got != tc.want {
+				t.Errorf("delivered feedback (%d bytes) = %.80q, want (%d bytes) %.80q",
+					len(got), got, len(tc.want), tc.want)
+			}
+			if !utf8.ValidString(got) || len(got) > MaxDecisionFeedbackBytes {
+				t.Errorf("feedback is invalid UTF-8 or exceeds %d bytes", MaxDecisionFeedbackBytes)
+			}
+		})
+	}
+}
 
 // TestResolvePermissionFeedbackClearingAndBounding pins the feedback rule: only
 // a denial carries operator text to the agent, and it is capped on a rune
