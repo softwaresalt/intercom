@@ -35,7 +35,32 @@ func toSDKDecision(d agent.PermissionDecision) rpc.PermissionDecision {
 	}
 }
 
+const maxDecisionFeedbackBytes = 1024
+
+// sanitizeFeedback returns valid, single-line UTF-8 bounded by maxBytes.
+// Invalid bytes and invisible runes become visible replacement characters.
+func sanitizeFeedback(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), maxBytes))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if (r == utf8.RuneError && size == 1) || isInvisibleOrBlankRune(r) {
+			r = utf8.RuneError
+		}
+		if utf8.RuneLen(r) > maxBytes-b.Len() {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func rejection(feedback string) rpc.PermissionDecision {
+	feedback = sanitizeFeedback(feedback, maxDecisionFeedbackBytes)
 	r := &rpc.PermissionDecisionReject{}
 	if feedback != "" {
 		r.Feedback = &feedback
@@ -141,22 +166,103 @@ func isInvisibleOrBlankRune(r rune) bool {
 		unicode.Is(unicode.Variation_Selector, r)
 }
 
+// nfkcFoldURLsRune performs bounded single-rune compatibility folding for the
+// urls: guard. It is not a general NFKC normalizer: enclosed letters lose their
+// framing and colon lookalikes collapse to a single colon conservatively.
+// Unrelated runes and multi-letter Roman numerals remain unchanged.
+func nfkcFoldURLsRune(r rune) rune {
+	switch {
+	case r >= 0xff01 && r <= 0xff5e:
+		return r - 0xfee0
+	case r >= 0x1d400 && r <= 0x1d6a3 && unicode.IsLetter(r):
+		// Thirteen 52-position Latin alphabets, each uppercase then
+		// lowercase. Unassigned holes are excluded by IsLetter.
+		offset := (r - 0x1d400) % 52
+		if offset < 26 {
+			return 'A' + offset
+		}
+		return 'a' + offset - 26
+	case r >= 0x1d7ce && r <= 0x1d7ff:
+		return '0' + (r-0x1d7ce)%10
+	case r >= 0x249c && r <= 0x24b5:
+		return 'a' + r - 0x249c
+	case r >= 0x24b6 && r <= 0x24cf:
+		return 'A' + r - 0x24b6
+	case r >= 0x24d0 && r <= 0x24e9:
+		return 'a' + r - 0x24d0
+	case r >= 0x1f110 && r <= 0x1f129:
+		return 'A' + r - 0x1f110
+	case r >= 0x1f130 && r <= 0x1f149:
+		return 'A' + r - 0x1f130
+	case r >= 0x1f150 && r <= 0x1f169:
+		return 'A' + r - 0x1f150
+	case r >= 0x1f170 && r <= 0x1f189:
+		return 'A' + r - 0x1f170
+	}
+	switch r {
+	case '\u2160':
+		return 'I'
+	case '\u2170', '\u1d62':
+		return 'i'
+	case '\u2164':
+		return 'V'
+	case '\u2174':
+		return 'v'
+	case '\u2169':
+		return 'X'
+	case '\u2179':
+		return 'x'
+	case '\u216c', '\u1d38', '\u2112':
+		return 'L'
+	case '\u217c', '\u02e1', '\u2097', '\u2113':
+		return 'l'
+	case '\u216d':
+		return 'C'
+	case '\u217d':
+		return 'c'
+	case '\u216e':
+		return 'D'
+	case '\u217e':
+		return 'd'
+	case '\u216f':
+		return 'M'
+	case '\u217f':
+		return 'm'
+	case '\u1d58', '\u1d64':
+		return 'u'
+	case '\u1d41':
+		return 'U'
+	case '\u02b3', '\u1d63':
+		return 'r'
+	case '\u1d3f', '\u211b', '\u211c', '\u211d':
+		return 'R'
+	case '\u02e2', '\u209b':
+		return 's'
+	case '\ufe30', '\ufe13', '\ufe55', '\u205a', '\u2982', '\u2a74':
+		return ':'
+	}
+	return r
+}
+
 // foldURLsLookalikeRune folds r to the ASCII byte of the "urls:" character it
 // imitates, or reports false when r imitates none of them.
 func foldURLsLookalikeRune(r rune) (byte, bool) {
-	if r >= 0xff01 && r <= 0xff5e {
-		r -= 0xfee0 // fullwidth ASCII
-	}
+	r = nfkcFoldURLsRune(r)
 	switch r {
-	case ':', '\ufe55', '\ufe13', '\u2236', '\ua789', '\u02d0', '\u0589':
+	case ':', '\u2236', '\ua789', '\u02d0', '\u0589', '\u02f8',
+		'\u0703', '\u0704', '\u1803', '\u1809':
 		return ':', true
-	case 'u', 'U', '\u03c5', '\u0443', '\u0423', '\u1d1c', '\u057d':
+	case 'u', 'U', '\u03c5', '\u0443', '\u0423', '\u1d1c', '\u057d',
+		'\u028b', '\u03bd', '\u054d', '\u13cc':
 		return 'u', true
-	case 'r', 'R', '\u0433', '\u0280', '\u0440', '\u03c1':
+	case 'r', 'R', '\u0433', '\u0280', '\u0440', '\u03c1', '\u13d2':
 		return 'r', true
-	case 'l', 'L', '1', '|', 'I', '\u0131', '\u04cf', '\u04c0', '\u0456', '\u0406', '\u03b9', '\u029f', '\u2113':
+	case 'l', 'L', '1', '|', 'I', '\u0131', '\u04cf', '\u04c0', '\u0456',
+		'\u0406', '\u03b9', '\u029f', '\u026d', '\u026b', '\u2223',
+		'\u00a6', '\u13de':
 		return 'l', true
-	case 's', 'S', '5', '\u0455', '\u0405', '\ua731', '\u03c2', '\u03c3':
+	case 's', 'S', '5', '\u0455', '\u0405', '\ua731', '\u03c2', '\u03c3',
+		'\u017f', '\u0282', '\u01a7', '\u01a8', '\u13da':
 		return 's', true
 	}
 	return 0, false
@@ -177,7 +283,7 @@ func hasURLsLookalikePrefix(s string) bool {
 			}
 			lead = false
 		}
-		if isCombiningMark(r) {
+		if isInvisibleOrBlankRune(r) || r == utf8.RuneError || isCombiningMark(r) {
 			continue
 		}
 		b, ok := foldURLsLookalikeRune(r)
