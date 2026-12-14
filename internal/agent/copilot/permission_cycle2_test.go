@@ -5,12 +5,201 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	copilot "github.com/github/copilot-sdk/go"
 	"github.com/github/copilot-sdk/go/rpc"
 
 	"github.com/softwaresalt/intercom-go/internal/agent"
 )
+
+// report085002Stub lets every table case run while keeping real stub panics red.
+func report085002Stub(t *testing.T) {
+	t.Helper()
+	if p := recover(); p != nil {
+		t.Fatalf("085.002-T harness encountered panic: %v", p)
+	}
+}
+
+func TestRejectionSanitizesControlBidiNewlineAndInvalidUTF8Feedback(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"plan deny", "no\nway\x1b[31m\u202e\xff", "no\ufffdway\ufffd[31m\ufffd\ufffd"},
+		{"controls", "a\r\t\x00\x7f\u009bb", "a" + strings.Repeat("\ufffd", 5) + "b"},
+		{"blank format and separators", "a\u2028\u2029\u200b\u3164\u2800b", "a" + strings.Repeat("\ufffd", 5) + "b"},
+		{"emoji policy", "a\ufe0e\ufe0f\U000e0100\u200c\u200d\ue000\uf8ffb", "a" + strings.Repeat("\ufffd", 7) + "b"},
+		{"invalid sequence", "a\xc0\xaf\xe2\x82b", "a" + strings.Repeat("\ufffd", 4) + "b"},
+		{"ascii bound", strings.Repeat("x", 1025), strings.Repeat("x", 1024)},
+		{"multibyte boundary", strings.Repeat("x", 1023) + "é", strings.Repeat("x", 1023)},
+		{"replacement boundary", strings.Repeat("x", 1022) + "\n", strings.Repeat("x", 1022)},
+		{"replacement exact fit", strings.Repeat("x", 1021) + "\xffz", strings.Repeat("x", 1021) + "\ufffd"},
+		{"plain unicode", "no café ✓", "no café ✓"},
+		{"empty", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer report085002Stub(t)
+			decision := toSDKDecision(agent.PermissionDecision{Kind: agent.DecisionDeny, Feedback: tc.in})
+			got, ok := decision.(*rpc.PermissionDecisionReject)
+			if !ok {
+				t.Fatalf("decision = %T, want rejection", decision)
+			}
+			if tc.want == "" {
+				if got.Feedback != nil {
+					t.Fatalf("empty feedback = %q, want nil", *got.Feedback)
+				}
+				return
+			}
+			if got.Feedback == nil {
+				t.Fatal("feedback is nil")
+			}
+			if *got.Feedback != tc.want || !utf8.ValidString(*got.Feedback) || len(*got.Feedback) > 1024 {
+				t.Fatalf("feedback = %q (%d bytes), want %q", *got.Feedback, len(*got.Feedback), tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"negative", "x", -1, ""},
+		{"zero", "x", 0, ""},
+		{"too small for replacement", "\xff", 2, ""},
+		{"replacement fits", "\xffx", 3, "\ufffd"},
+		{"unicode boundary", "éé", 3, "é"},
+	} {
+		t.Run("helper/"+tc.name, func(t *testing.T) {
+			defer report085002Stub(t)
+			if got := sanitizeFeedback(tc.in, tc.max); got != tc.want {
+				t.Fatalf("sanitizeFeedback(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasURLsLookalikePrefixFoldsNFKCAndToleratesInteriorInvisibleRunes(t *testing.T) {
+	spoofs := []string{
+		"𝐔𝐫𝐥𝐬:", "𝑢𝑟𝑙𝑠:", "𝔲𝔯𝔩𝔰:", "𝕦𝕣𝕝𝕤:", "𝚞𝚛𝚕𝚜:",
+		"⒰⒭⒧⒮:", "ⓊⓇⓁⓈ:", "ⓤⓡⓛⓢ:", "🄤🄡🄛🄢:",
+		"uRⅼs:", "uRⅬs:", "ᵘʳˡˢ:", "ᵁᴿᴸˢ:", "ᵤᵣₗₛ:",
+		"ʋrɭſ:", "νrɫʂ:", "uR∣s:", "uR¦s:", "uRlƧ:", "uRlƨ:",
+		"u\u200br\u200cl\u3164s\ufe0f:", "u\ufffdr\u0301l\u034fs:",
+		"u\xffr\u2800l\U000e0100s:", "\u200b\u0301urls:",
+		"\U0001ccea\U0001cce7\U0001cce1\U0001cce8:",
+		"ur\U0001ccf1\U0001ccf5:",
+	}
+	for _, start := range []rune{0x1d6a8, 0x1d6e2, 0x1d71c, 0x1d756, 0x1d790} {
+		spoofs = append(spoofs,
+			string([]rune{start + 46, start + 42, start + 34, start + 44, ':'}),
+			string([]rune{start + 38, start + 42, start + 34, start + 43, ':'}),
+		)
+	}
+	for _, tc := range []struct {
+		form   rune
+		target byte
+	}{
+		{0x00b9, 'l'}, {0x03f1, 'r'}, {0x03f2, 's'}, {0x1d35, 'l'},
+		{0x1d68, 'r'}, {0x1da9, 'l'}, {0x1dab, 'l'}, {0x1db3, 's'},
+		{0x1db8, 'u'}, {0x1db9, 'u'}, {0x1fbe, 'l'}, {0x2075, 's'},
+		{0x2081, 'l'}, {0x2085, 's'}, {0x2110, 'l'}, {0x2111, 'l'},
+		{0x2460, 'l'}, {0x2464, 's'}, {0xab5e, 'l'}, {0xffe4, 'l'},
+		{0x10781, ':'}, {0x107aa, 'r'}, {0x1d6a4, 'l'},
+		{0x1d6e0, 'r'}, {0x1d71a, 'r'}, {0x1d754, 'r'}, {0x1d78e, 'r'}, {0x1d7c8, 'r'},
+		{0x1e033, 'r'}, {0x1e03e, 'r'}, {0x1e041, 'u'}, {0x1e04c, 'l'},
+		{0x1e050, 'l'}, {0x1e054, 'r'}, {0x1e05f, 'u'}, {0x1e068, 'l'},
+		{0x1e069, 's'}, {0x1fbf1, 'l'}, {0x1fbf5, 's'},
+	} {
+		prefix := []rune("urls:")
+		prefix[strings.IndexByte("urls:", tc.target)] = tc.form
+		spoofs = append(spoofs, string(prefix))
+	}
+	for _, colon := range []rune{'\ufe30', '\ufe13', '\ufe55', '\u205a', '\u2982', '\u2a74', '\u02f8', '\u0703', '\u0704', '\u1803', '\u1809'} {
+		spoofs = append(spoofs, "urls"+string(colon))
+	}
+	for _, spoof := range spoofs {
+		t.Run(spoof, func(t *testing.T) {
+			defer report085002Stub(t)
+			if !hasURLsLookalikePrefix(spoof) {
+				t.Fatalf("hasURLsLookalikePrefix(%q) = false", spoof)
+			}
+			text := "echo hi\n" + spoof + " forged"
+			want := "echo hi\n  " + spoof + " forged"
+			if got := indentURLsFraming(text); got != want {
+				t.Fatalf("indentURLsFraming = %q, want %q", got, want)
+			}
+			got := shellSummary(&rpc.PermissionRequestShell{
+				FullCommandText: text,
+				PossibleURLs:    []rpc.PermissionRequestShellPossibleURL{{URL: "https://a.example"}},
+			})
+			if want += "\nurls: https://a.example"; got != want {
+				t.Fatalf("shellSummary = %q, want %q", got, want)
+			}
+		})
+	}
+	for _, plain := range []string{"", "url:", "echo urls:", "u r l s:", "u\u00a0rls:", "uXrls:", "urlsx", "urLs"} {
+		t.Run("not-prefix/"+plain, func(t *testing.T) {
+			defer report085002Stub(t)
+			if hasURLsLookalikePrefix(plain) {
+				t.Fatalf("hasURLsLookalikePrefix(%q) = true", plain)
+			}
+			if got := indentURLsFraming(plain); got != plain {
+				t.Fatalf("non-prefix changed to %q", got)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		in   rune
+		want rune
+	}{
+		{'\uff35', 'U'}, {'\U0001d42e', 'u'}, {'\u24b0', 'u'},
+		{'\u24e4', 'u'}, {'\U0001f124', 'U'}, {'\u217c', 'l'},
+		{'\u1d58', 'u'}, {'\u2097', 'l'}, {'\ufe55', ':'},
+	} {
+		t.Run("compatibility/"+string(tc.in), func(t *testing.T) {
+			defer report085002Stub(t)
+			if got := nfkcFoldURLsRune(tc.in); got != tc.want {
+				t.Fatalf("nfkcFoldURLsRune(%U) = %U, want %U", tc.in, got, tc.want)
+			}
+		})
+	}
+	// Every mathematical digit run must feed the existing 1/l and 5/s skeletons.
+	for _, start := range []rune{0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6} {
+		for _, tc := range []struct {
+			offset rune
+			want   byte
+		}{{1, 'l'}, {5, 's'}} {
+			r := start + tc.offset
+			t.Run("math-digit/"+string(r), func(t *testing.T) {
+				defer report085002Stub(t)
+				if got, ok := foldURLsLookalikeRune(r); !ok || got != tc.want {
+					t.Fatalf("foldURLsLookalikeRune(%U) = %q/%v, want %q/true", r, got, ok, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestSummarySanitizationReplacesEmojiVariationSelectorsZWJAndPrivateUseRunes(t *testing.T) {
+	hidden := []rune{'\ufe0e', '\ufe0f', '\U000e0100', '\U000e01ef', '\u200c', '\u200d', '\ue000', '\uf8ff', '\U000f0000', '\U0010fffd'}
+	for _, r := range hidden {
+		t.Run(string(r), func(t *testing.T) {
+			in := "👩" + string(r) + "💻"
+			got, truncated, fullLen := sanitizeBound(in, maxSummaryRunes)
+			if got != "👩\ufffd💻" || truncated || fullLen != 3 {
+				t.Fatalf("sanitizeBound(%U) = %q/%v/%d", r, got, truncated, fullLen)
+			}
+		})
+	}
+	in := "👩\u200d💻 ❤️\ufe0e"
+	if got, _, _ := sanitizeBound(in, maxSummaryRunes); got != "👩\ufffd💻 ❤\ufffd\ufffd" {
+		t.Fatalf("emoji sequence = %q", got)
+	}
+}
 
 func TestToDomainRequestKindsAndSummaries(t *testing.T) {
 	cases := []struct {

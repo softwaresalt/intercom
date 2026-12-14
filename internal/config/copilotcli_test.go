@@ -1,9 +1,16 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/softwaresalt/intercom-go/internal/apperr"
+	"github.com/softwaresalt/intercom-go/internal/pathsafe"
 )
 
 func TestValidateRule5EmptyCLIPathValidWithZeroWarnings(t *testing.T) {
@@ -163,11 +170,16 @@ func TestValidateRule5RejectsDirectoryCLIPathAndAcceptsRegularFile(t *testing.T)
 		t.Errorf("Validate error = %q, want %q", got, want)
 	}
 
-	file := filepath.Join(t.TempDir(), "copilot")
+	cfg = newValidBaseConfig(t)
+	root, err := pathsafe.NewRoot(cfg.DefaultWorkspaceRoot)
+	if err != nil {
+		t.Fatalf("NewRoot: %v", err)
+	}
+	cfg.DefaultWorkspaceRoot = root.Path()
+	file := filepath.Join(cfg.DefaultWorkspaceRoot, "copilot")
 	if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	cfg = newValidBaseConfig(t)
 	cfg.Copilot.CLIPath = file
 	if _, err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate returned unexpected error for a regular-file cli_path: %v", err)
@@ -177,6 +189,149 @@ func TestValidateRule5RejectsDirectoryCLIPathAndAcceptsRegularFile(t *testing.T)
 	}
 }
 
+// recoverCLIPath085004 reports each intentional stub panic independently, so
+// every task-local scenario runs during the red phase.
+func recoverCLIPath085004(t *testing.T) {
+	t.Helper()
+	if p := recover(); p != nil {
+		t.Fatalf("CLI path harness panic: %v", p)
+	}
+}
+
+func TestValidateRule5RejectsBatchScriptsADSAndSanitizesErrorPaths(t *testing.T) {
+	// 085.004-T / Unit 1.4: both entry paths must use the shared hardening.
+	for _, ext := range []string{".bat", ".cmd", ".BAT", ".CMD"} {
+		for _, viaPATH := range []bool{false, true} {
+			name := "direct"
+			if viaPATH {
+				name = "PATH"
+			}
+			t.Run(name+ext, func(t *testing.T) {
+				defer recoverCLIPath085004(t)
+				dir := t.TempDir()
+				file := filepath.Join(dir, "copilot085004"+ext)
+				if err := os.WriteFile(file, []byte("echo harness\n"), 0o755); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				p := file
+				if viaPATH {
+					t.Setenv("PATH", dir)
+					p = filepath.Base(file)
+				}
+				var report Report
+				got, err := validateCLIPath(p, &report)
+				assertCLIPathConfigError085004(t, got, err, "must not be a .bat or .cmd batch script")
+				if len(report.Warnings) != 0 {
+					t.Fatalf("batch rejection warnings = %q, want none", report.Warnings)
+				}
+			})
+		}
+	}
+	t.Run("ADS", func(t *testing.T) {
+		defer recoverCLIPath085004(t)
+		p := filepath.Join(t.TempDir(), "copilot.exe") + ":stream"
+		var report Report
+		got, err := validateCLIPath(p, &report)
+		assertCLIPathConfigError085004(t, got, err, "must be a regular file")
+	})
+	for _, tt := range []struct {
+		name string
+		raw  string
+		safe string
+	}{
+		{"control", "bad\n\t\x00name", `bad\n\t\x00name`},
+		{"quote", "bad'name", `bad\x27name`},
+		{"invalidUTF8", "bad\xffname", `bad\xffname`},
+		{"bidi", "bad\u202ename", `bad\u202ename`},
+	} {
+		t.Run("error/"+tt.name, func(t *testing.T) {
+			defer recoverCLIPath085004(t)
+			var report Report
+			got, err := validateCLIPath("./"+tt.raw, &report)
+			assertCLIPathConfigError085004(t, got, err, "must not be relative")
+			want := "config: copilot.cli_path './" + tt.safe + "' must not be relative; use an absolute path, a bare name, or empty"
+			if err.Error() != want || !utf8.ValidString(err.Error()) {
+				t.Fatalf("error = %q, want %q", err.Error(), want)
+			}
+		})
+		t.Run("warning/"+tt.name, func(t *testing.T) {
+			defer recoverCLIPath085004(t)
+			t.Setenv("PATH", t.TempDir())
+			var report Report
+			got, err := validateCLIPath(tt.raw, &report)
+			if err != nil || got != tt.raw {
+				t.Fatalf("unresolved bare = (%q, %v), want original %q and nil", got, err, tt.raw)
+			}
+			want := "copilot.cli_path '" + tt.safe + "' was not resolvable via PATH"
+			if len(report.Warnings) != 1 || report.Warnings[0] != want || !utf8.ValidString(report.Warnings[0]) {
+				t.Fatalf("warnings = %q, want [%q]", report.Warnings, want)
+			}
+		})
+	}
+}
+
+func assertCLIPathConfigError085004(t *testing.T, resolved string, err error, message string) {
+	t.Helper()
+	var appErr *apperr.Error
+	if resolved != "" || !errors.As(err, &appErr) || appErr.Kind() != apperr.KindConfig {
+		t.Fatalf("resolution = (%q, %v), want empty and KindConfig", resolved, err)
+	}
+	if !strings.Contains(err.Error(), message) {
+		t.Fatalf("error = %q, want substring %q", err.Error(), message)
+	}
+}
+
+func TestValidateRule5SharedResolver085004(t *testing.T) {
+	for _, viaPATH := range []bool{false, true} {
+		name := "canonicalDirect"
+		if viaPATH {
+			name = "canonicalPATH"
+		}
+		t.Run(name, func(t *testing.T) {
+			defer recoverCLIPath085004(t)
+			cfg := newValidBaseConfig(t)
+			root, err := pathsafe.NewRoot(cfg.DefaultWorkspaceRoot)
+			if err != nil {
+				t.Fatalf("NewRoot: %v", err)
+			}
+			cfg.DefaultWorkspaceRoot = root.Path()
+			file := filepath.Join(cfg.DefaultWorkspaceRoot, "copilot085004.exe")
+			if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			cfg.Copilot.CLIPath = root.Path() + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(file)
+			if viaPATH {
+				t.Setenv("PATH", root.Path())
+				cfg.Copilot.CLIPath = filepath.Base(file)
+			}
+			report, err := cfg.Validate()
+			if err != nil || cfg.Copilot.CLIPath != file || len(report.Warnings) != 0 {
+				t.Fatalf("Validate = (%q, %q, %v), want canonical %q without warnings", cfg.Copilot.CLIPath, report.Warnings, err, file)
+			}
+		})
+	}
+	t.Run("empty", func(t *testing.T) {
+		defer recoverCLIPath085004(t)
+		var report Report
+		got, err := validateCLIPath("", &report)
+		if got != "" || err != nil || len(report.Warnings) != 0 {
+			t.Fatalf("empty resolution = (%q, %v, %q)", got, err, report.Warnings)
+		}
+	})
+	t.Run("notExecutable", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix execute-bit policy")
+		}
+		defer recoverCLIPath085004(t)
+		file := filepath.Join(t.TempDir(), "copilot")
+		if err := os.WriteFile(file, []byte("harness\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		var report Report
+		got, err := validateCLIPath(file, &report)
+		assertCLIPathConfigError085004(t, got, err, "must be executable")
+	})
+}
 func TestValidateRule5BareCLIPathResolvesToAbsWithDeferredCommit(t *testing.T) {
 	binDir := t.TempDir()
 	for _, name := range []string{"copilot", "copilot.exe"} {

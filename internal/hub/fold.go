@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/softwaresalt/intercom-go/internal/agent"
@@ -364,6 +365,9 @@ func (f *Fold) Snapshot() []byte {
 
 // truncUTF8 shortens s to at most n bytes without splitting a rune.
 func truncUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}
@@ -371,4 +375,31 @@ func truncUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// sanitizeFeedback replaces unsafe feedback and bounds output on a rune boundary.
+func sanitizeFeedback(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	out := make([]byte, 0, min(len(s), limit))
+	for len(s) > 0 && len(out) < limit {
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		if (r == utf8.RuneError && size == 1) ||
+			unicode.IsControl(r) ||
+			r == '\u2028' || r == '\u2029' ||
+			unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Co, r) ||
+			unicode.Is(unicode.Variation_Selector, r) ||
+			r == '\u2800' || r == '\u3164' || r == '\u115f' ||
+			r == '\u1160' || r == '\uffa0' || r == '\u034f' ||
+			r == '\u17b4' || r == '\u17b5' {
+			r, size = '?', 1
+		}
+		if size > limit-len(out) {
+			break
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return string(out)
 }

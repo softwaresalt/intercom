@@ -6,20 +6,170 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	copilotsdk "github.com/github/copilot-sdk/go"
 	"github.com/github/copilot-sdk/go/rpc"
 
 	"github.com/softwaresalt/intercom-go/internal/agent"
+	"github.com/softwaresalt/intercom-go/internal/pathsafe"
 )
 
 var _ agent.Agent = (*Adapter)(nil)
+
+// TestResolveCLIPath085004 locks Unit 1.4's spawn-time hardening and fatal
+// error policy independently of config validation and the SDK.
+func TestResolveCLIPath085004(t *testing.T) {
+	for _, ext := range []string{".bat", ".cmd", ".BAT", ".CMD"} {
+		for _, viaPATH := range []bool{false, true} {
+			name := "direct"
+			if viaPATH {
+				name = "PATH"
+			}
+			t.Run(name+ext, func(t *testing.T) {
+				defer recoverAdapterCLIPath085004(t)
+				dir := t.TempDir()
+				file := filepath.Join(dir, "copilot085004"+ext)
+				if err := os.WriteFile(file, []byte("echo harness\n"), 0o755); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				p := file
+				if viaPATH {
+					t.Setenv("PATH", dir)
+					p = filepath.Base(file)
+				}
+				got, err := resolveCLIPath(p)
+				if got != "" || err == nil || !strings.Contains(err.Error(), "must not be a .bat or .cmd batch script") {
+					t.Fatalf("batch resolution = (%q, %v), want fatal batch rejection", got, err)
+				}
+			})
+		}
+	}
+	t.Run("ADS", func(t *testing.T) {
+		defer recoverAdapterCLIPath085004(t)
+		got, err := resolveCLIPath(absTestPath(t) + ":stream")
+		if got != "" || err == nil || !strings.Contains(err.Error(), "regular file") {
+			t.Fatalf("ADS resolution = (%q, %v), want fatal regular-file rejection", got, err)
+		}
+	})
+	t.Run("NotFoundCause", func(t *testing.T) {
+		defer recoverAdapterCLIPath085004(t)
+		got, err := resolveCLIPath(filepath.Join(t.TempDir(), "missing"))
+		var pathErr *os.PathError
+		if got != "" || !errors.Is(err, os.ErrNotExist) || !errors.As(err, &pathErr) || !strings.Contains(err.Error(), "does not exist") {
+			t.Fatalf("missing resolution = (%q, %v), want wrapped not-exist PathError", got, err)
+		}
+	})
+	t.Run("LookPathCause", func(t *testing.T) {
+		defer recoverAdapterCLIPath085004(t)
+		t.Setenv("PATH", t.TempDir())
+		got, err := resolveCLIPath("missing-copilot085004")
+		var execErr *exec.Error
+		if got != "" || !errors.Is(err, exec.ErrNotFound) || !errors.As(err, &execErr) || !strings.Contains(err.Error(), "not found in PATH") {
+			t.Fatalf("bare resolution = (%q, %v), want fatal wrapped LookPath error", got, err)
+		}
+	})
+	for _, viaPATH := range []bool{false, true} {
+		name := "canonicalDirect"
+		if viaPATH {
+			name = "canonicalPATH"
+		}
+		t.Run(name, func(t *testing.T) {
+			defer recoverAdapterCLIPath085004(t)
+			root, err := pathsafe.NewRoot(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewRoot: %v", err)
+			}
+			file := filepath.Join(root.Path(), "copilot085004.exe")
+			if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			p := root.Path() + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(file)
+			if viaPATH {
+				t.Setenv("PATH", root.Path())
+				p = filepath.Base(file)
+			}
+			got, err := resolveCLIPath(p)
+			if got != file || err != nil {
+				t.Fatalf("resolution = (%q, %v), want canonical %q and nil", got, err, file)
+			}
+		})
+	}
+	t.Run("empty", func(t *testing.T) {
+		defer recoverAdapterCLIPath085004(t)
+		got, err := resolveCLIPath("")
+		if got != "" || err != nil {
+			t.Fatalf("empty resolution = (%q, %v), want empty and nil", got, err)
+		}
+	})
+}
+
+func TestResolveCLIPathSanitizesWrappedDiagnostics(t *testing.T) {
+	for _, viaPATH := range []bool{false, true} {
+		name := "stat"
+		if viaPATH {
+			name = "PATH"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			p := "missing-copilot\n\x1b\u202e'\xff"
+			if !viaPATH {
+				p = filepath.Join(dir, p)
+			}
+			got, err := resolveCLIPath(p)
+			if got != "" || err == nil {
+				t.Fatalf("resolution = (%q, %v), want a wrapped failure", got, err)
+			}
+			var cause error
+			if viaPATH {
+				var lookupErr *exec.Error
+				if !errors.As(err, &lookupErr) || lookupErr.Name != p {
+					t.Fatalf("error = %v, want original lookup cause", err)
+				}
+				cause = lookupErr
+				if !errors.Is(err, lookupErr.Err) {
+					t.Fatal("lookup cause identity was lost")
+				}
+			} else {
+				var pathErr *os.PathError
+				if !errors.As(err, &pathErr) || pathErr.Path != p {
+					t.Fatalf("error = %v, want original filesystem cause", err)
+				}
+				cause = pathErr
+				if !errors.Is(err, pathErr.Err) {
+					t.Fatal("filesystem cause identity was lost")
+				}
+			}
+			message := err.Error()
+			if !utf8.ValidString(message) {
+				t.Fatalf("diagnostic is invalid UTF-8: %q", message)
+			}
+			for _, unsafe := range []string{"\n", "\x1b", "\u202e"} {
+				if strings.Contains(message, unsafe) {
+					t.Fatalf("diagnostic contains raw unsafe text: %q", message)
+				}
+			}
+			if want := pathsafe.SanitizeCLIPathForMessage(cause.Error()); !strings.HasSuffix(message, want) {
+				t.Fatalf("diagnostic = %q, want sanitized cause suffix %q", message, want)
+			}
+		})
+	}
+}
+
+func recoverAdapterCLIPath085004(t *testing.T) {
+	t.Helper()
+	if p := recover(); p != nil {
+		t.Fatalf("CLI path harness panic: %v", p)
+	}
+}
 
 // absTestPath returns an existing regular executable file inside a test
 // temp directory so cli_path regular-file validation succeeds.

@@ -1,10 +1,33 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode"
 )
+
+func TestSanitizeReplacesEmojiVariationSelectorsZWJAndPrivateUseWithVisibleMarkers(t *testing.T) {
+	hidden := []rune{'\ufe0e', '\ufe0f', '\U000e0100', '\U000e01ef', '\u200c', '\u200d', '\ue000', '\uf8ff', '\U000f0000', '\U0010fffd'}
+	for _, r := range hidden {
+		t.Run(fmt.Sprintf("%U", r), func(t *testing.T) {
+			in := "👩" + string(r) + "💻"
+			want := fmt.Sprintf("👩<U+%04X>💻", r)
+			if got := Sanitize(in); got != want {
+				t.Fatalf("Sanitize(%q) = %q, want %q", in, got, want)
+			}
+			if isBlankSummary(in) {
+				t.Fatal("visible emoji must not be blank")
+			}
+		})
+	}
+	if !isBlankSummary(string(hidden)) {
+		t.Fatal("variation selectors, joiners and private-use runes alone must be blank")
+	}
+	if got := Sanitize("👩\u200d💻 ❤️"); got != "👩<U+200D>💻 ❤<U+FE0F>" {
+		t.Fatalf("emoji sequence = %q", got)
+	}
+}
 
 func TestSanitizeNeutralisesTerminalEscapeInjection(t *testing.T) {
 	cases := map[string]string{
