@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	copilotsdk "github.com/github/copilot-sdk/go"
 	"github.com/github/copilot-sdk/go/rpc"
@@ -108,6 +109,59 @@ func TestResolveCLIPath085004(t *testing.T) {
 			t.Fatalf("empty resolution = (%q, %v), want empty and nil", got, err)
 		}
 	})
+}
+
+func TestResolveCLIPathSanitizesWrappedDiagnostics(t *testing.T) {
+	for _, viaPATH := range []bool{false, true} {
+		name := "stat"
+		if viaPATH {
+			name = "PATH"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			p := "missing-copilot\n\x1b\u202e'\xff"
+			if !viaPATH {
+				p = filepath.Join(dir, p)
+			}
+			got, err := resolveCLIPath(p)
+			if got != "" || err == nil {
+				t.Fatalf("resolution = (%q, %v), want a wrapped failure", got, err)
+			}
+			var cause error
+			if viaPATH {
+				var lookupErr *exec.Error
+				if !errors.As(err, &lookupErr) || lookupErr.Name != p {
+					t.Fatalf("error = %v, want original lookup cause", err)
+				}
+				cause = lookupErr
+				if !errors.Is(err, lookupErr.Err) {
+					t.Fatal("lookup cause identity was lost")
+				}
+			} else {
+				var pathErr *os.PathError
+				if !errors.As(err, &pathErr) || pathErr.Path != p {
+					t.Fatalf("error = %v, want original filesystem cause", err)
+				}
+				cause = pathErr
+				if !errors.Is(err, pathErr.Err) {
+					t.Fatal("filesystem cause identity was lost")
+				}
+			}
+			message := err.Error()
+			if !utf8.ValidString(message) {
+				t.Fatalf("diagnostic is invalid UTF-8: %q", message)
+			}
+			for _, unsafe := range []string{"\n", "\x1b", "\u202e"} {
+				if strings.Contains(message, unsafe) {
+					t.Fatalf("diagnostic contains raw unsafe text: %q", message)
+				}
+			}
+			if want := pathsafe.SanitizeCLIPathForMessage(cause.Error()); !strings.HasSuffix(message, want) {
+				t.Fatalf("diagnostic = %q, want sanitized cause suffix %q", message, want)
+			}
+		})
+	}
 }
 
 func recoverAdapterCLIPath085004(t *testing.T) {

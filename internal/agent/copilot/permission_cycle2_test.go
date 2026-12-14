@@ -90,6 +90,33 @@ func TestHasURLsLookalikePrefixFoldsNFKCAndToleratesInteriorInvisibleRunes(t *te
 		"ʋrɭſ:", "νrɫʂ:", "uR∣s:", "uR¦s:", "uRlƧ:", "uRlƨ:",
 		"u\u200br\u200cl\u3164s\ufe0f:", "u\ufffdr\u0301l\u034fs:",
 		"u\xffr\u2800l\U000e0100s:", "\u200b\u0301urls:",
+		"\U0001ccea\U0001cce7\U0001cce1\U0001cce8:",
+		"ur\U0001ccf1\U0001ccf5:",
+	}
+	for _, start := range []rune{0x1d6a8, 0x1d6e2, 0x1d71c, 0x1d756, 0x1d790} {
+		spoofs = append(spoofs,
+			string([]rune{start + 46, start + 42, start + 34, start + 44, ':'}),
+			string([]rune{start + 38, start + 42, start + 34, start + 43, ':'}),
+		)
+	}
+	for _, tc := range []struct {
+		form   rune
+		target byte
+	}{
+		{0x00b9, 'l'}, {0x03f1, 'r'}, {0x03f2, 's'}, {0x1d35, 'l'},
+		{0x1d68, 'r'}, {0x1da9, 'l'}, {0x1dab, 'l'}, {0x1db3, 's'},
+		{0x1db8, 'u'}, {0x1db9, 'u'}, {0x1fbe, 'l'}, {0x2075, 's'},
+		{0x2081, 'l'}, {0x2085, 's'}, {0x2110, 'l'}, {0x2111, 'l'},
+		{0x2460, 'l'}, {0x2464, 's'}, {0xab5e, 'l'}, {0xffe4, 'l'},
+		{0x10781, ':'}, {0x107aa, 'r'}, {0x1d6a4, 'l'},
+		{0x1d6e0, 'r'}, {0x1d71a, 'r'}, {0x1d754, 'r'}, {0x1d78e, 'r'}, {0x1d7c8, 'r'},
+		{0x1e033, 'r'}, {0x1e03e, 'r'}, {0x1e041, 'u'}, {0x1e04c, 'l'},
+		{0x1e050, 'l'}, {0x1e054, 'r'}, {0x1e05f, 'u'}, {0x1e068, 'l'},
+		{0x1e069, 's'}, {0x1fbf1, 'l'}, {0x1fbf5, 's'},
+	} {
+		prefix := []rune("urls:")
+		prefix[strings.IndexByte("urls:", tc.target)] = tc.form
+		spoofs = append(spoofs, string(prefix))
 	}
 	for _, colon := range []rune{'\ufe30', '\ufe13', '\ufe55', '\u205a', '\u2982', '\u2a74', '\u02f8', '\u0703', '\u0704', '\u1803', '\u1809'} {
 		spoofs = append(spoofs, "urls"+string(colon))

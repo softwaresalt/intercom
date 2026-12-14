@@ -184,6 +184,27 @@ func nfkcFoldURLsRune(r rune) rune {
 		return 'a' + offset - 26
 	case r >= 0x1d7ce && r <= 0x1d7ff:
 		return '0' + (r-0x1d7ce)%10
+	case r >= 0x1d6a8 && r <= 0x1d7cb:
+		// Five Greek alphabets repeat every 58 positions. Only these
+		// base letters feed the fixed urls: skeleton below.
+		switch (r - 0x1d6a8) % 58 {
+		case 34:
+			return '\u03b9'
+		case 38:
+			return '\u03bd'
+		case 42, 56:
+			return '\u03c1'
+		case 43:
+			return '\u03c2'
+		case 44:
+			return '\u03c3'
+		case 46:
+			return '\u03c5'
+		}
+	case r >= 0x1ccd6 && r <= 0x1ccef:
+		return 'A' + r - 0x1ccd6
+	case r >= 0x1ccf0 && r <= 0x1ccf9:
+		return '0' + r - 0x1ccf0
 	case r >= 0x249c && r <= 0x24b5:
 		return 'a' + r - 0x249c
 	case r >= 0x24b6 && r <= 0x24cf:
@@ -200,6 +221,50 @@ func nfkcFoldURLsRune(r rune) rune {
 		return 'A' + r - 0x1f170
 	}
 	switch r {
+	case '\u00b9', '\u2081', '\u2460', '\U0001fbf1':
+		return '1'
+	case '\u2075', '\u2085', '\u2464', '\U0001fbf5':
+		return '5'
+	case '\u1d35', '\u2110', '\u2111':
+		return 'I'
+	case '\u03f1', '\u1d68':
+		return '\u03c1'
+	case '\u03f2':
+		return '\u03c2'
+	case '\u1da9':
+		return '\u026d'
+	case '\u1dab':
+		return '\u029f'
+	case '\u1db3':
+		return '\u0282'
+	case '\u1db8':
+		return '\u1d1c'
+	case '\u1db9':
+		return '\u028b'
+	case '\u1fbe':
+		return '\u03b9'
+	case '\uab5e':
+		return '\u026b'
+	case '\uffe4':
+		return '\u00a6'
+	case '\U00010781':
+		return '\u02d0'
+	case '\U000107aa':
+		return '\u0280'
+	case '\U0001d6a4':
+		return '\u0131'
+	case '\U0001e033', '\U0001e054':
+		return '\u0433'
+	case '\U0001e03e':
+		return '\u0440'
+	case '\U0001e041', '\U0001e05f':
+		return '\u0443'
+	case '\U0001e04c', '\U0001e068':
+		return '\u0456'
+	case '\U0001e050':
+		return '\u04cf'
+	case '\U0001e069':
+		return '\u0455'
 	case '\u2160':
 		return 'I'
 	case '\u2170', '\u1d62':

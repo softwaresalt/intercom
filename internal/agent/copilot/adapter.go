@@ -240,6 +240,16 @@ func validateConfig(cfg *Config) error {
 	return nil
 }
 
+type cliPathCause struct {
+	cause error
+}
+
+func (e cliPathCause) Error() string {
+	return pathsafe.SanitizeCLIPathForMessage(e.cause.Error())
+}
+
+func (e cliPathCause) Unwrap() error { return e.cause }
+
 // resolveCLIPath re-applies the shared §6.2 resolution at the point of spawn
 // (defence in depth; config.Validate is the primary gate) and returns the
 // path to hand to the SDK. UNC, device-namespace, drive-relative and relative
@@ -258,7 +268,7 @@ func resolveCLIPath(p string) (string, error) {
 	case pathsafe.CLIPathErrRelative:
 		return "", fmt.Errorf("agent: cli_path '%s' must not be relative", safe)
 	case pathsafe.CLIPathErrNotFound:
-		return "", fmt.Errorf("agent: cli_path '%s' does not exist: %w", safe, cause)
+		return "", fmt.Errorf("agent: cli_path '%s' does not exist: %w", safe, cliPathCause{cause: cause})
 	case pathsafe.CLIPathErrNotRegular:
 		return "", fmt.Errorf("agent: cli_path '%s' must be a regular file", safe)
 	case pathsafe.CLIPathErrNotExecutable:
@@ -266,9 +276,9 @@ func resolveCLIPath(p string) (string, error) {
 	case pathsafe.CLIPathErrBatchScript:
 		return "", fmt.Errorf("agent: cli_path '%s' must not be a .bat or .cmd batch script", safe)
 	case pathsafe.CLIPathErrLookPath:
-		return "", fmt.Errorf("agent: cli_path '%s' not found in PATH: %w", safe, cause)
+		return "", fmt.Errorf("agent: cli_path '%s' not found in PATH: %w", safe, cliPathCause{cause: cause})
 	case pathsafe.CLIPathErrAbsResolve:
-		return "", fmt.Errorf("agent: cli_path '%s' could not be resolved to an absolute path: %w", safe, cause)
+		return "", fmt.Errorf("agent: cli_path '%s' could not be resolved to an absolute path: %w", safe, cliPathCause{cause: cause})
 	case pathsafe.CLIPathErrResolvesToUNCOrDevice:
 		return "", fmt.Errorf("agent: cli_path '%s' must not resolve to a UNC or device-namespace path", safe)
 	default:
